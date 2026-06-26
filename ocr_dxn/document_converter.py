@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from io import BytesIO
 import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import fitz
 from docx import Document
+from docx.enum.section import WD_SECTION
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt
 from PIL import Image
 
 ProgressCallback = Callable[[str, str], None]
+DocumentLayoutMode = Literal["text", "structured"]
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
@@ -183,7 +187,18 @@ def extract_text_items_from_page(page: fitz.Page, page_num: int) -> list[LayoutI
         bbox = tuple(float(value) for value in block.get("bbox", (0, 0, 0, 0)))
 
         if block_type == 1:
-            items.append(LayoutItem("image", page_num, bbox, "[imagen detectada]", {"ext": block.get("ext", "")}))
+            items.append(
+                LayoutItem(
+                    "image",
+                    page_num,
+                    bbox,
+                    "[imagen detectada]",
+                    {
+                        "ext": block.get("ext", "png"),
+                        "image": block.get("image"),
+                    },
+                )
+            )
             continue
 
         if block_type != 0:
@@ -237,6 +252,23 @@ def remove_text_inside_tables(items: list[LayoutItem]) -> list[LayoutItem]:
             continue
         filtered.append(item)
     return filtered
+
+
+def is_probable_background_image(item: LayoutItem, page_width: float, page_height: float) -> bool:
+    x0, y0, x1, y1 = item.bbox
+    width = max(1.0, x1 - x0)
+    height = max(1.0, y1 - y0)
+    area_ratio = (width * height) / max(1.0, page_width * page_height)
+    page_coverage_x = width / max(1.0, page_width)
+    page_coverage_y = height / max(1.0, page_height)
+    centered_x = page_width * 0.12 <= (x0 + x1) / 2 <= page_width * 0.88
+    centered_y = page_height * 0.12 <= (y0 + y1) / 2 <= page_height * 0.88
+
+    if area_ratio > 0.35 and centered_x and centered_y:
+        return True
+    if page_coverage_x > 0.75 and page_coverage_y > 0.45:
+        return True
+    return False
 
 
 def collect_pdf_items(
@@ -328,6 +360,9 @@ def filter_background_items(items: list[LayoutItem], page_sizes: dict[int, tuple
         if item.kind in {"text", "ocr"} and is_probable_watermark(item, width, height, repeated):
             ignored += 1
             continue
+        if item.kind == "image" and is_probable_background_image(item, width, height):
+            ignored += 1
+            continue
         kept.append(item)
 
     return kept, ignored
@@ -401,13 +436,152 @@ def write_layout_docx(items: list[LayoutItem], page_sizes: dict[int, tuple[float
     document.save(output_file)
 
 
-def write_output(items: list[LayoutItem], page_sizes: dict[int, tuple[float, float]], output_file: Path) -> None:
+def points_to_inches(value: float) -> float:
+    return value / 72.0
+
+
+def region_for(item: LayoutItem, page_height: float) -> str:
+    y_mid = (item.bbox[1] + item.bbox[3]) / 2
+    if y_mid <= page_height * 0.16:
+        return "header"
+    if y_mid >= page_height * 0.86:
+        return "footer"
+    return "body"
+
+
+def add_text_paragraph(container: Any, item: LayoutItem, page_width: float, font_size: int = 8) -> None:
+    paragraph = container.add_paragraph()
+    paragraph.paragraph_format.space_after = Pt(1)
+    paragraph.paragraph_format.space_before = Pt(0)
+    paragraph.paragraph_format.left_indent = Inches(min(4.5, max(0.0, item.bbox[0] / max(page_width, 1.0) * 5.8)))
+    run = paragraph.add_run(item.text)
+    run.font.name = "Arial"
+    run.font.size = Pt(font_size)
+
+
+def add_image_paragraph(container: Any, item: LayoutItem, page_width: float) -> bool:
+    image_bytes = item.meta.get("image")
+    if not image_bytes:
+        paragraph = container.add_paragraph()
+        paragraph.add_run(f"[IMAGEN DETECTADA] bbox={format_bbox(item.bbox)}").italic = True
+        return False
+
+    image_width_points = max(12.0, item.bbox[2] - item.bbox[0])
+    target_width = min(2.4, max(0.35, points_to_inches(image_width_points)))
+    paragraph = container.add_paragraph()
+    paragraph.paragraph_format.left_indent = Inches(min(4.5, max(0.0, item.bbox[0] / max(page_width, 1.0) * 5.8)))
+    if item.bbox[0] > page_width * 0.66:
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    elif item.bbox[0] > page_width * 0.33:
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    else:
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    run = paragraph.add_run()
+    run.add_picture(BytesIO(image_bytes), width=Inches(target_width))
+    return True
+
+
+def add_table_text(container: Any, item: LayoutItem) -> None:
+    paragraph = container.add_paragraph()
+    run = paragraph.add_run("[TABLA DETECTADA]")
+    run.bold = True
+    run.font.name = "Arial"
+    run.font.size = Pt(8)
+
+    for line in item.text.splitlines():
+        row_paragraph = container.add_paragraph()
+        row_paragraph.paragraph_format.space_after = Pt(0)
+        row = row_paragraph.add_run(line)
+        row.font.name = "Courier New"
+        row.font.size = Pt(6)
+
+
+def add_structured_item(container: Any, item: LayoutItem, page_width: float) -> None:
+    if item.kind == "image":
+        add_image_paragraph(container, item, page_width)
+    elif item.kind == "table":
+        add_table_text(container, item)
+    else:
+        add_text_paragraph(container, item, page_width)
+
+
+def configure_section(section: Any, page_size: tuple[float, float]) -> None:
+    width, height = page_size
+    section.page_width = Inches(points_to_inches(width))
+    section.page_height = Inches(points_to_inches(height))
+    section.left_margin = Inches(0.35)
+    section.right_margin = Inches(0.35)
+    section.top_margin = Inches(0.45)
+    section.bottom_margin = Inches(0.45)
+    section.header_distance = Inches(0.12)
+    section.footer_distance = Inches(0.12)
+
+
+def clear_default_paragraph(container: Any) -> None:
+    if container.paragraphs and not container.paragraphs[0].text:
+        paragraph = container.paragraphs[0]
+        element = paragraph._element
+        element.getparent().remove(element)
+
+
+def write_structured_docx(items: list[LayoutItem], page_sizes: dict[int, tuple[float, float]], output_file: Path) -> None:
+    document = Document()
+    pages = sorted(page_sizes)
+
+    for page_index, page in enumerate(pages):
+        section = document.sections[0] if page_index == 0 else document.add_section(WD_SECTION.NEW_PAGE)
+        configure_section(section, page_sizes[page])
+
+        if page_index > 0:
+            section.header.is_linked_to_previous = False
+            section.footer.is_linked_to_previous = False
+
+        page_width, page_height = page_sizes[page]
+        page_items = sorted((item for item in items if item.page == page), key=lambda value: (value.bbox[1], value.bbox[0], value.kind))
+        header_items = [item for item in page_items if region_for(item, page_height) == "header"]
+        body_items = [item for item in page_items if region_for(item, page_height) == "body"]
+        footer_items = [item for item in page_items if region_for(item, page_height) == "footer"]
+
+        clear_default_paragraph(section.header)
+        clear_default_paragraph(section.footer)
+
+        for item in header_items:
+            add_structured_item(section.header, item, page_width)
+
+        if page_index > 0 and not document.paragraphs[-1].text:
+            document.paragraphs[-1].paragraph_format.space_after = Pt(0)
+
+        body_title = document.add_paragraph()
+        body_title.paragraph_format.space_after = Pt(3)
+        title_run = body_title.add_run(f"Pagina {page}")
+        title_run.bold = True
+        title_run.font.name = "Arial"
+        title_run.font.size = Pt(9)
+
+        for item in body_items:
+            add_structured_item(document, item, page_width)
+
+        for item in footer_items:
+            add_structured_item(section.footer, item, page_width)
+
+    document.save(output_file)
+
+
+def write_output(
+    items: list[LayoutItem],
+    page_sizes: dict[int, tuple[float, float]],
+    output_file: Path,
+    layout_mode: DocumentLayoutMode,
+) -> None:
     output_file.parent.mkdir(parents=True, exist_ok=True)
     suffix = output_file.suffix.lower()
     if suffix == ".txt":
         output_file.write_text(layout_items_to_text(items, page_sizes), encoding="utf-8")
     elif suffix == ".docx":
-        write_layout_docx(items, page_sizes, output_file)
+        if layout_mode == "structured":
+            write_structured_docx(items, page_sizes, output_file)
+        else:
+            write_layout_docx(items, page_sizes, output_file)
     else:
         raise ValueError("El modo documento_ocr solo permite salida .docx o .txt.")
 
@@ -418,6 +592,7 @@ def convert_document_to_text(
     start_page: int = 1,
     end_page: int = 0,
     enable_ocr: bool = True,
+    layout_mode: DocumentLayoutMode = "text",
     progress: ProgressCallback | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> DocumentConversionResult:
@@ -430,7 +605,7 @@ def convert_document_to_text(
         raise ValueError("Entrada no soportada. Usa PDF o imagen: png, jpg, jpeg, tif, bmp, webp.")
 
     filtered_items, ignored = filter_background_items(items, page_sizes, total_pages)
-    write_output(filtered_items, page_sizes, output_file)
+    write_output(filtered_items, page_sizes, output_file, layout_mode)
 
     result = DocumentConversionResult(output_file=output_file, total_pages=total_pages, ignored_items=ignored)
     result.text_items = sum(1 for item in filtered_items if item.kind == "text")

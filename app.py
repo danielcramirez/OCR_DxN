@@ -35,6 +35,7 @@ class OcrDxnApp(tk.Tk):
         self.mode = tk.StringVar(value="todos")
         self.page_format = tk.StringVar(value="csv")
         self.extraction_kind = tk.StringVar(value="documento_ocr")
+        self.document_layout = tk.StringVar(value="text")
         self.resume = tk.BooleanVar(value=True)
         self.restart = tk.BooleanVar(value=False)
         self.merge_pages = tk.BooleanVar(value=True)
@@ -102,31 +103,37 @@ class OcrDxnApp(tk.Tk):
         ).grid(row=6, column=1, sticky="ew", pady=6)
         self.extraction_kind.trace_add("write", self._sync_mode_format)
 
-        ttk.Label(form, text="Modo").grid(row=7, column=0, sticky="w", pady=6)
+        ttk.Label(form, text="Word").grid(row=7, column=0, sticky="w", pady=6)
+        layout_frame = ttk.Frame(form)
+        layout_frame.grid(row=7, column=1, sticky="ew", pady=6)
+        ttk.Radiobutton(layout_frame, text="Solo texto", variable=self.document_layout, value="text").pack(side="left")
+        ttk.Radiobutton(layout_frame, text="Pagina con estructura", variable=self.document_layout, value="structured").pack(side="left", padx=(10, 0))
+
+        ttk.Label(form, text="Modo").grid(row=8, column=0, sticky="w", pady=6)
         ttk.Combobox(
             form,
             textvariable=self.mode,
             values=("todos", "auto", "lineas", "texto"),
             state="readonly",
-        ).grid(row=7, column=1, sticky="ew", pady=6)
+        ).grid(row=8, column=1, sticky="ew", pady=6)
 
-        ttk.Label(form, text="Formato paginas").grid(row=8, column=0, sticky="w", pady=6)
+        ttk.Label(form, text="Formato paginas").grid(row=9, column=0, sticky="w", pady=6)
         ttk.Combobox(
             form,
             textvariable=self.page_format,
             values=("csv", "xlsx"),
             state="readonly",
-        ).grid(row=8, column=1, sticky="ew", pady=6)
+        ).grid(row=9, column=1, sticky="ew", pady=6)
 
         checks = ttk.Frame(form)
-        checks.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 4))
+        checks.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(10, 4))
         ttk.Checkbutton(checks, text="Reanudar", variable=self.resume).grid(row=0, column=0, sticky="w")
         ttk.Checkbutton(checks, text="Reiniciar paginas", variable=self.restart).grid(row=1, column=0, sticky="w")
         ttk.Checkbutton(checks, text="Unir al final", variable=self.merge_pages).grid(row=2, column=0, sticky="w")
         ttk.Checkbutton(checks, text="Detener en error", variable=self.stop_on_error).grid(row=3, column=0, sticky="w")
 
         actions = ttk.Frame(form)
-        actions.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        actions.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         actions.columnconfigure(0, weight=1)
         actions.columnconfigure(1, weight=1)
         self.start_button = ttk.Button(actions, text="Iniciar", command=self._start)
@@ -135,7 +142,7 @@ class OcrDxnApp(tk.Tk):
         self.cancel_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         ttk.Button(form, text="Abrir carpeta salida", command=self._open_output_dir).grid(
-            row=11,
+            row=12,
             column=0,
             columnspan=2,
             sticky="ew",
@@ -233,6 +240,7 @@ class OcrDxnApp(tk.Tk):
             restart=bool(self.restart.get()),
             merge_pages=bool(self.merge_pages.get()),
             stop_on_error=bool(self.stop_on_error.get()),
+            document_layout=self.document_layout.get(),  # type: ignore[arg-type]
         )
 
     def _start(self) -> None:

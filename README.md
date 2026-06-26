@@ -17,10 +17,21 @@ python -m venv .venv
 
 Selecciona el PDF o imagen, la carpeta de salida, el tipo `documento_ocr`, el formato final (`docx` o `txt`), el rango de paginas y presiona **Iniciar**.
 
+En Word puedes elegir:
+
+- `Solo texto`: crea un documento limpio con el texto detectado.
+- `Pagina con estructura`: intenta reconstruir encabezado, pie de pagina, logos, imagenes y contenido por regiones usando coordenadas.
+
 ## Modo consola
 
 ```powershell
 .\.venv\Scripts\python cli.py --pdf C:\ruta\archivo.pdf --salida salida\documento_convertido.docx
+```
+
+Para generar Word conservando estructura visual:
+
+```powershell
+.\.venv\Scripts\python cli.py --pdf C:\ruta\archivo.pdf --salida salida\documento_estructura.docx --diseno-word structured
 ```
 
 Para generar texto plano:

@@ -17,6 +17,7 @@ Mode = Literal["auto", "lineas", "texto", "todos"]
 PageFormat = Literal["csv", "xlsx"]
 OutputFormat = Literal["csv", "xlsx", "docx"]
 ExtractionKind = Literal["todas", "columnas_objetivo", "documento_ocr"]
+DocumentLayoutMode = Literal["text", "structured"]
 ProgressCallback = Callable[[str, str], None]
 
 COLUMNAS_OBJETIVO = [
@@ -50,6 +51,7 @@ class ExtractionConfig:
     restart: bool = False
     merge_pages: bool = True
     stop_on_error: bool = False
+    document_layout: DocumentLayoutMode = "text"
 
 
 @dataclass(slots=True)
@@ -381,6 +383,7 @@ def run_extraction(
             start_page=config.start_page,
             end_page=config.end_page,
             enable_ocr=True,
+            layout_mode=config.document_layout,
             progress=progress,
             should_cancel=should_cancel,
         )

@@ -16,6 +16,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--modo", choices=["auto", "lineas", "texto", "todos"], default="todos")
     parser.add_argument("--formato-pagina", choices=["csv", "xlsx"], default="csv")
     parser.add_argument("--tipo", choices=["documento_ocr", "columnas_objetivo", "todas"], default="documento_ocr")
+    parser.add_argument(
+        "--diseno-word",
+        choices=["text", "structured"],
+        default="text",
+        help="Para documento_ocr en DOCX: text = solo texto, structured = pagina con estructura, encabezado, pie y logos.",
+    )
     parser.add_argument("--reanudar", action="store_true")
     parser.add_argument("--reiniciar", action="store_true")
     parser.add_argument("--sin-unir", action="store_true")
@@ -42,6 +48,7 @@ def main() -> int:
         restart=args.reiniciar,
         merge_pages=not args.sin_unir,
         stop_on_error=args.detener_en_error,
+        document_layout=args.diseno_word,
     )
     run_extraction(config, print_progress)
     return 0
